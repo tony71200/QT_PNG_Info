@@ -112,6 +112,7 @@ class MainWindow(QMainWindow):
         self.current_metadata_dict = OrderedDict()
         self.current_meta_key = None
         self.current_metadata_text = ""
+        self.current_format = None  # "A1111" / "ComfyUI+A1111" / "ComfyUI" / None
 
         self.replace_thread = None
         self.replace_worker = None
@@ -188,6 +189,9 @@ class MainWindow(QMainWindow):
         self.tree_metadata.setRootIsDecorated(False)
         self.tree_metadata.setEditTriggers(QTreeWidget.NoEditTriggers)
         self.tree_metadata.setWordWrap(True)
+        self.lbl_format = QLabel("Format: —")
+        self.lbl_format.setStyleSheet("font-weight: bold;")
+        content_layout.addWidget(self.lbl_format)
         content_layout.addWidget(self.tree_metadata)
 
         # Tab Edit (legacy)
@@ -503,6 +507,8 @@ class MainWindow(QMainWindow):
             if value is None:
                 continue
             display_value = str(value)
+            if key == "Positive prompt" and not display_value.strip() and self.current_format == "ComfyUI":
+                display_value = "(prompt not recoverable)"
             if len(display_value) > wrap_len:
                 display_value = "\n".join(textwrap.wrap(display_value, wrap_len))
             item = QTreeWidgetItem([key, display_value])
@@ -548,7 +554,9 @@ class MainWindow(QMainWindow):
         return meta_for_tree, meta_key, meta_text, fmt
 
     def _load_and_apply_metadata(self, image_path):
-        meta, meta_key, meta_text, _fmt = self._load_image_metadata(image_path)
+        meta, meta_key, meta_text, fmt = self._load_image_metadata(image_path)
+        self.current_format = fmt
+        self.lbl_format.setText(f"Format: {fmt or '—'}")
         self.current_metadata_dict = meta
         self.current_meta_key = meta_key
         self.current_metadata_text = meta_text or ""
