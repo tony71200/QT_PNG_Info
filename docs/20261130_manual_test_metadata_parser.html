@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>Manual test: metadata parser (A1111 / ComfyUI) – 2026-11-30</title>
+<style>
+  body { font-family: Segoe UI, sans-serif; max-width: 1000px; margin: 2em auto; padding: 0 1em; line-height: 1.5; }
+  table { border-collapse: collapse; width: 100%; margin: 1em 0; }
+  th, td { border: 1px solid #999; padding: 6px 8px; vertical-align: top; text-align: left; }
+  th { background: #eee; }
+  code { background: #f3f3f3; padding: 1px 4px; }
+  td:first-child { white-space: nowrap; }
+</style>
+</head>
+<body>
+<h1>Manual test: đọc prompt metadata mới (A1111 / ComfyUI)</h1>
+<p>Nhánh <code>20261130_metadata_parser</code>. Code: <code>metadata_parser.py</code>, <code>main_UI2.py</code>.</p>
+
+<h2>Chuẩn bị</h2>
+<ol>
+  <li>Chạy test tự động: <code>python -m unittest test_metadata_parser -v</code> trong folder project.
+      Mong đợi: <code>OK</code> (ảnh Krea2 không còn thì báo <code>skipped=1</code>).</li>
+  <li>Tạo ảnh mẫu: <code>python docs\make_test_images.py</code>. Lệnh in ra folder ảnh,
+      mặc định <code>%TEMP%\qt_png_info_test</code>.</li>
+  <li>Mở app bằng <code>runapp.bat</code> (giờ chạy <code>main_UI2.py</code>).</li>
+</ol>
+
+<h2>Các bước</h2>
+<table>
+<tr><th>#</th><th>File / thao tác</th><th>Vị trí trong app</th><th>Kết quả mong đợi</th></tr>
+<tr><td>1</td><td>Open Folder → folder ảnh mẫu, chọn <code>1_a1111.png</code></td>
+    <td>Tab <b>Content</b>, dòng nhãn trên bảng + bảng</td>
+    <td>Nhãn <code>Format: A1111</code>. Positive prompt = <code>a cat</code> và dòng <code>body: slim</code> (không bị tách thành key <code>body</code>). Negative prompt = <code>blurry</code>. Có dòng <code>Steps</code>, <code>Sampler</code>, <code>Size</code>.</td></tr>
+<tr><td>2</td><td><code>1_a1111.png</code></td><td>Tab <b>Edit</b></td>
+    <td>Hiện nguyên text A1111 (3 dòng prompt + dòng <code>Steps: ...</code>).</td></tr>
+<tr><td>3</td><td><code>2_comfy_traced.png</code></td><td>Tab <b>Content</b></td>
+    <td>Nhãn <code>Format: ComfyUI</code>. Positive = <code>a red fox in snow</code>, Negative = <code>blurry</code>. Không thấy chữ <code>workflow text must never show</code> ở đâu cả.</td></tr>
+<tr><td>4</td><td><code>2_comfy_traced.png</code></td><td>Tab <b>Edit</b>; tab <b>Add Meta</b></td>
+    <td>Edit trống (không còn hiện JSON graph). Add Meta: ô Positive = <code>a red fox in snow</code>, nút <b>Save Meta to Image</b> bấm được.</td></tr>
+<tr><td>5</td><td><code>3_comfy_not_recoverable.png</code></td><td>Tab <b>Content</b>; tab <b>Add Meta</b></td>
+    <td>Nhãn <code>Format: ComfyUI</code>. Positive prompt hiện <code>(prompt not recoverable)</code>, không hiện <code>stale prompt</code>. Add Meta: ô Positive trống.</td></tr>
+<tr><td>6</td><td><code>4_no_metadata.png</code></td><td>Tab <b>Content</b></td>
+    <td>Nhãn <code>Format: —</code>. Bảng chỉ có Size suy từ ảnh (64x96).</td></tr>
+<tr><td>7</td><td><code>5_a1111_exif.jpg</code></td><td>Tab <b>Content</b></td>
+    <td>Nhãn <code>Format: A1111</code>, Positive/Negative giống bước 1 (đọc từ EXIF UserComment).</td></tr>
+<tr><td>8</td><td>Tab Edit: Find = <code>fox</code>, Replace with = <code>dog</code> → <b>Replace All</b></td>
+    <td>Thanh trạng thái; rồi chọn lại <code>2_comfy_traced.png</code></td>
+    <td>Báo <code>Không có ảnh nào thay đổi</code>. Ảnh 2 vẫn hiện <code>a red fox in snow</code> (graph ComfyUI không bị sửa).</td></tr>
+<tr><td>9</td><td>Open Folder → <code>H:\004_Learn\stablediff\ZImage_2026_09_18</code>, chọn <code>ZImage_IvanRyo_2026_09_18_134006_00001.png</code></td>
+    <td>Tab <b>Content</b></td>
+    <td>Nhãn <code>Format: ComfyUI+A1111</code>. Positive bắt đầu bằng <code>IvanRyo, a 25-year-olds asian guy.ultra HD 16K</code> và còn đủ các dòng <code>body: ...</code>, <code>lighting: ...</code>. Có dòng <code>Size</code>, <code>Lora hashes</code>.</td></tr>
+<tr><td>10</td><td>Open Folder → <code>H:\90_Archive\91_Generate_Image_Video</code>, chọn <code>00060-20260102123420_66e3c1cf0a_2677294275.png</code></td>
+    <td>Tab <b>Content</b></td>
+    <td>Nhãn <code>Format: A1111</code>. Positive bắt đầu bằng <code>&lt;lora:leon_hart_style_r1:0.8&gt;, (jieowon:1.2)</code>. <code>ControlNet 0</code> là một dòng duy nhất (không bị tách thành <code>Weight</code>, <code>Resize Mode</code>...).</td></tr>
+</table>
+</body>
+</html>
