@@ -27,10 +27,11 @@ from PyQt5.QtGui import QDragEnterEvent, QDropEvent, QFontMetrics, QIcon, QPixma
 from PyQt5.QtCore import QEvent, QObject, QSize, Qt, QThread, pyqtSignal
 
 import os
-import re
 import sys
 import warnings
 from collections import OrderedDict
+
+from metadata_parser import a1111_params, parse_a1111, read_generation_metadata
 
 warnings.filterwarnings("ignore", category=DeprecationWarning)
 
@@ -86,7 +87,7 @@ class ReplaceWorker(QObject):
             for index, image_path in enumerate(self.image_paths, start=1):
                 if self._cancelled:
                     break
-                _meta_for_tree, meta_key, meta_text = self.parent_window._load_image_metadata(image_path)
+                _meta_for_tree, meta_key, meta_text, _fmt = self.parent_window._load_image_metadata(image_path)
                 original_text = meta_text or ""
                 updated_text = original_text.replace(self.find_text, self.replace_text)
                 if updated_text != original_text:
@@ -412,35 +413,27 @@ class MainWindow(QMainWindow):
 
     # ---------------- Metadata IO ----------------
     def _extract_metadata_text(self, image_path):
-        meta_text = None
-        meta_key = None
+        """Return (meta_text, meta_key, generation_meta).
+
+        meta_text is the editable A1111 text; None for ComfyUI-only images, whose graph is never
+        shown or rewritten as text. The ComfyUI `workflow` chunk is never read.
+        """
         try:
             from PIL import Image
-            import PIL
 
             with Image.open(image_path) as img:
+                gen = read_generation_metadata(img)
                 info = getattr(img, "info", {}) or {}
-                for key in ["parameters", "Description", "prompt", "Comment", "Software"]:
-                    value = info.get(key)
-                    if isinstance(value, str) and len(value) > 10:
-                        meta_text = value
-                        meta_key = key
-                        break
-
-                if meta_text is None and hasattr(img, "_getexif") and img._getexif():
-                    exif = img._getexif()
-                    if exif:
-                        for tag, value in exif.items():
-                            decoded = PIL.ExifTags.TAGS.get(tag, tag)
-                            if decoded in ["UserComment", "ImageDescription", "XPComment", "XPSubject"]:
-                                if isinstance(value, str) and len(value) > 10:
-                                    meta_text = value
-                                    meta_key = decoded
-                                    break
         except Exception:
-            meta_text = None
-            meta_key = None
-        return meta_text, meta_key
+            return None, None, None
+        if gen and gen["text"]:
+            return gen["text"], "parameters", gen
+        # Plain-text fallback for non-SD tools.
+        for key in ("Description", "Comment"):
+            value = info.get(key)
+            if isinstance(value, str) and len(value) > 10:
+                return value, key, gen
+        return None, None, gen
 
     def _format_metadata_text(self, meta):
         if not meta:
@@ -467,86 +460,6 @@ class MainWindow(QMainWindow):
         if extras:
             lines.append(", ".join(extras))
         return "\n".join(lines).strip()
-
-    def _looks_like_metadata(self, line):
-        if not line:
-            return False
-        lower = line.strip().lower()
-        if not lower or lower.startswith("negative prompt:"):
-            return False
-        if ": " in line:
-            return True
-        known_prefixes = [
-            "steps:",
-            "sampler:",
-            "schedule type:",
-            "cfg scale:",
-            "seed:",
-            "size:",
-            "model:",
-            "model hash:",
-            "model version:",
-            "clip skip:",
-            "lora",
-            "loras:",
-            "lora hashes:",
-            "lorahash:",
-            "hash:",
-            "vae:",
-            "vae hash:",
-            "h-nag:",
-            "version:",
-            "face restoration:",
-            "denoising strength:",
-            "token merging ratio:",
-            "hires",
-            "upscaler:",
-            "tiling:",
-            "ensd:",
-            "refiner:",
-            "refiner switch:",
-            "controlnet",
-            "cfg rescale:",
-            "scheduler:",
-        ]
-        return any(lower.startswith(prefix) for prefix in known_prefixes)
-
-    def _split_metadata_pairs(self, text):
-        segments = []
-        current = []
-        depth_round = depth_square = depth_curly = 0
-        for ch in text:
-            if ch == "," and depth_round == depth_square == depth_curly == 0:
-                segment = "".join(current).strip()
-                if segment:
-                    segments.append(segment)
-                current = []
-                continue
-            current.append(ch)
-            if ch == "(":
-                depth_round += 1
-            elif ch == ")":
-                depth_round = max(0, depth_round - 1)
-            elif ch == "[":
-                depth_square += 1
-            elif ch == "]":
-                depth_square = max(0, depth_square - 1)
-            elif ch == "{":
-                depth_curly += 1
-            elif ch == "}":
-                depth_curly = max(0, depth_curly - 1)
-        if current:
-            segment = "".join(current).strip()
-            if segment:
-                segments.append(segment)
-
-        pairs = []
-        for segment in segments:
-            if ":" not in segment:
-                continue
-            key, value = segment.split(":", 1)
-            pairs.append((key.strip(), value.strip().strip(",")))
-        return pairs
 
     def _to_int(self, value):
         if value is None:
@@ -596,7 +509,8 @@ class MainWindow(QMainWindow):
             self.tree_metadata.addTopLevelItem(item)
 
     def _load_image_metadata(self, image_path):
-        meta_text, meta_key = self._extract_metadata_text(image_path)
+        meta_text, meta_key, gen = self._extract_metadata_text(image_path)
+        fmt = gen["format"] if gen else None
         parsed_meta = self.parse_metadata(meta_text) if meta_text else OrderedDict()
 
         prompt_path = os.path.splitext(image_path)[0] + ".txt"
@@ -623,15 +537,18 @@ class MainWindow(QMainWindow):
                 parsed_meta = self.parse_metadata(meta_text)
 
         parsed_meta = OrderedDict(parsed_meta) if parsed_meta else OrderedDict()
-        meta_for_tree = self._prepare_metadata_for_tree(parsed_meta, image_path)
-
         if meta_text is None:
             meta_text = self._format_metadata_text(parsed_meta) if parsed_meta else ""
+        if not parsed_meta and gen:
+            # ComfyUI-only: traced prompt is display-only; the Edit text stays empty so
+            # Save/Replace never rewrite the graph.
+            parsed_meta = OrderedDict([("Positive prompt", gen["positive"]), ("Negative prompt", gen["negative"])])
 
-        return meta_for_tree, meta_key, meta_text
+        meta_for_tree = self._prepare_metadata_for_tree(parsed_meta, image_path)
+        return meta_for_tree, meta_key, meta_text, fmt
 
     def _load_and_apply_metadata(self, image_path):
-        meta, meta_key, meta_text = self._load_image_metadata(image_path)
+        meta, meta_key, meta_text, _fmt = self._load_image_metadata(image_path)
         self.current_metadata_dict = meta
         self.current_meta_key = meta_key
         self.current_metadata_text = meta_text or ""
@@ -650,7 +567,7 @@ class MainWindow(QMainWindow):
         ext = os.path.splitext(image_path)[1].lower()
         target_key = meta_key
         if meta_key is None:
-            _, target_key = self._extract_metadata_text(image_path)
+            _, target_key, _ = self._extract_metadata_text(image_path)
 
         if ext == ".png":
             try:
@@ -679,68 +596,17 @@ class MainWindow(QMainWindow):
 
     # ---------------- Parser ----------------
     def parse_metadata(self, content):
-        if not content:
+        if not content or not content.strip():
             return OrderedDict()
-        blocks = re.split(r"(?:\r?\n){2,}", content.strip())
-        selected_meta = OrderedDict()
-        for block in blocks:
-            meta, has_tony = self.parse_block(block)
-            if meta:
-                if has_tony:
-                    return meta
-                if not selected_meta:
-                    selected_meta = meta
-        return selected_meta
+        positive, negative = parse_a1111(content)
+        meta = OrderedDict([("Positive prompt", positive), ("Negative prompt", negative)])
+        meta.update(a1111_params(content))
 
-    def parse_block(self, block):
-        lines = [line.strip() for line in block.strip().split("\n") if line.strip()]
-        if not lines:
-            return OrderedDict(), False
-
-        positive_lines = []
-        negative_lines = []
-        metadata_pairs = OrderedDict()
-        in_negative = False
-        has_tony = any(line.lower().endswith("tony") for line in lines)
-
-        for line in lines:
-            stripped = line.strip()
-            lower_line = stripped.lower()
-            if lower_line.startswith("negative prompt:"):
-                in_negative = True
-                remainder = stripped.split(":", 1)[1].strip()
-                if remainder:
-                    negative_lines.append(remainder)
-                continue
-
-            if in_negative and not self._looks_like_metadata(stripped):
-                negative_lines.append(stripped)
-                continue
-
-            if self._looks_like_metadata(stripped):
-                in_negative = False
-                for key, value in self._split_metadata_pairs(stripped):
-                    metadata_pairs[key] = value
-                continue
-
-            if in_negative:
-                negative_lines.append(stripped)
-            else:
-                positive_lines.append(stripped)
-
-        meta = OrderedDict()
-        meta["Positive prompt"] = " ".join(positive_lines).strip()
-        meta["Negative prompt"] = " ".join(negative_lines).strip()
-
-        for key, value in metadata_pairs.items():
-            meta[key] = value
-
-        width = self._to_int(metadata_pairs.get("Width"))
-        height = self._to_int(metadata_pairs.get("Height"))
-        if ("Size" not in meta or not meta.get("Size")) and width and height:
+        width = self._to_int(meta.get("Width"))
+        height = self._to_int(meta.get("Height"))
+        if not meta.get("Size") and width and height:
             meta["Size"] = self._size_string_from_dimensions(width, height)
-
-        return meta, has_tony
+        return meta
 
     # ---------------- Edit tab actions ----------------
     def _find_in_text_edit(self, text_edit, query):
